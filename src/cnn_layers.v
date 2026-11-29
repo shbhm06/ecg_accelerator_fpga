@@ -8,7 +8,7 @@ module conv_block #(
     parameter W_BASE    = 110,
     parameter DATA_W    = 24,
     parameter BIAS_BASE = W_BASE + OUT_CH * IN_CH * 5,
-    parameter OUT_SHIFT = 0   // add this
+    parameter OUT_SHIFT = 0
 )(
     input  wire                        clk,
     input  wire                        rst_n,
@@ -95,6 +95,8 @@ module conv_block #(
 
     wire signed [31:0] mul_op_a = $signed({{8{sr_pipe_r[DATA_W-1]}}, sr_pipe_r});
     wire signed [31:0] mul_op_b = $signed({{20{rom_data[11]}}, rom_data});
+    //wire signed [31:0] mul_res  = mul_op_a * mul_op_b;
+    //wire signed [31:0] shifted_res = mul_res >>> 8;
     reg signed [31:0] mul_res_r;
     always @(posedge clk) mul_res_r <= mul_op_a * mul_op_b;
     wire signed [31:0] shifted_res = mul_res_r >>> 8;

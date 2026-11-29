@@ -1,24 +1,34 @@
 `timescale 1ns / 1ps
 
-module tb_ecg_accelerator;
+module tb_ecg_wrapper;
 
-    reg        clk, rst_n;
-    reg        ecg_valid;
-    reg signed [11:0] ecg_sample;
+    reg         aclk;
+    reg         aresetn;
 
-    wire       result_valid;
-    wire [1:0] class_out;
+    reg  [15:0] s_axis_tdata;
+    reg         s_axis_tvalid;
+    wire        s_axis_tready;
 
-    ecg_accelerator_top dut (
-        .clk         (clk),         .rst_n       (rst_n),
-        .ecg_valid   (ecg_valid),   .ecg_sample  (ecg_sample),
-        .result_valid(result_valid), .class_out   (class_out)
+    wire [7:0]  m_axis_tdata;
+    wire        m_axis_tvalid;
+    wire        m_axis_tlast;
+    reg         m_axis_tready;
+
+    ecg_axi_wrapper dut (
+        .aclk         (aclk),
+        .aresetn      (aresetn),
+        .s_axis_tdata (s_axis_tdata),
+        .s_axis_tvalid(s_axis_tvalid),
+        .s_axis_tready(s_axis_tready),
+        .m_axis_tdata (m_axis_tdata),
+        .m_axis_tvalid(m_axis_tvalid),
+        .m_axis_tlast (m_axis_tlast),
+        .m_axis_tready(m_axis_tready)
     );
 
-    initial clk = 1'b0;
-    always #5 clk = ~clk;
+    initial aclk = 1'b0;
+    always #5 aclk = ~aclk;
 
-    // ── ECG sample ROMs (18000 samples each) ─────────────────────────────────
     reg [11:0] rom_normal [0:107999];
     reg [11:0] rom_af     [0:107999];
     reg [11:0] rom_other  [0:107999];
@@ -31,41 +41,26 @@ module tb_ecg_accelerator;
         $readmemh("ecg_noise.hex",  rom_noise);
     end
 
-    function automatic signed [11:0] s12;
-        input [11:0] raw;
-        begin s12 = $signed(raw); end
-    endfunction
-
-    // ── Test plan ─────────────────────────────────────────────────────────────
-    // Each hex file has 18000 samples. One inference needs ~1125 samples
-    // (300 Hz input → 18.75 Hz after DWT4 → 1 window = 60 subband samples
-    //  × 16 decimation × some pipeline fill ≈ 1125 raw samples).
-    // We run WINS_PER_CLASS back-to-back windows per class, slicing the hex
-    // file into consecutive non-overlapping segments of WIN_SAMPLES each.
-    // 4 classes × WINS_PER_CLASS windows = TOTAL_WINS inferences.
-
-    localparam integer WINS_PER_CLASS = 6;   // ← change this for more/fewer tests
-    localparam integer WIN_SAMPLES    = 18000; // samples fed per window (stays < 18000/WINS_PER_CLASS)
+    localparam integer WINS_PER_CLASS = 6;   
+    localparam integer WIN_SAMPLES    = 18000; 
     localparam integer TOTAL_WINS     = 4 * WINS_PER_CLASS;
-
-    // Class order: Normal(0), AF(1), Other(2), Noise(3)
-    // win index 0..WINS_PER_CLASS-1 → class 0
-    //           WINS_PER_CLASS..2*WINS_PER_CLASS-1 → class 1  etc.
 
     integer win, n_samp, result_count, seg_results, correct;
     integer cur_class, win_in_class, base_sample;
+    wire [1:0] class_out; 
 
-    integer seg; // keep for always block
+    assign class_out = m_axis_tdata[1:0];
 
-    always @(posedge clk) begin
-        if (result_valid) begin
+    always @(posedge aclk) begin
+
+        if (m_axis_tvalid && m_axis_tready) begin
             result_count = result_count + 1;
             seg_results  = seg_results  + 1;
 
             if (class_out == cur_class)
                 correct = correct + 1;
 
-            $display("Window %0d: Original value = %0d (%s),  Decision = %0d (%s)  ==>  %s",
+            $display("Window %0d: Original value = %0d (%s),  Decision = %0d (%s)  ==>  %s (tlast = %b)",
                 result_count,
                 cur_class,
                 (cur_class == 0) ? "Normal" :
@@ -75,14 +70,17 @@ module tb_ecg_accelerator;
                 (class_out == 2'd0) ? "Normal" :
                 (class_out == 2'd1) ? "AF    " :
                 (class_out == 2'd2) ? "Other " : "Noise ",
-                (class_out == cur_class) ? "Success" : "Fail   ");
+                (class_out == cur_class) ? "Success" : "Fail   ",
+                m_axis_tlast);
         end
     end
 
     initial begin
-        
-        ecg_valid    = 1'b0;
-        ecg_sample   = 12'sd0;
+
+        s_axis_tvalid = 1'b0;
+        s_axis_tdata  = 16'd0;
+        m_axis_tready = 1'b1;
+
         result_count = 0;
         correct      = 0;
         cur_class    = 0;
@@ -90,42 +88,41 @@ module tb_ecg_accelerator;
 
         for (win = 0; win < TOTAL_WINS; win = win + 1) begin
 
-            // Derive which class and which slice within that class
-            cur_class    = win / WINS_PER_CLASS;   // 0,1,2,3
+            cur_class    = win / WINS_PER_CLASS; 
             win_in_class = win % WINS_PER_CLASS;
             base_sample  = win_in_class * WIN_SAMPLES;
 
-            // Hard reset before every window to flush startup_cnt & shift regs
-            rst_n = 1'b0;
-            repeat (20) @(posedge clk);
-            rst_n = 1'b1;
-            repeat (5)  @(posedge clk);
+            aresetn = 1'b0;
+            repeat (20) @(posedge aclk);
+            aresetn = 1'b1;
+            repeat (5)  @(posedge aclk);
 
             seg_results = 0;
             n_samp      = 0;
 
-            // Feed WIN_SAMPLES samples and wait for exactly 1 result
             while (seg_results < 1) begin
 
                 case (cur_class)
-                    0: ecg_sample = s12(rom_normal[(base_sample + n_samp)]);
-                    1: ecg_sample = s12(rom_af    [(base_sample + n_samp)]);
-                    2: ecg_sample = s12(rom_other [(base_sample + n_samp)]);
-                    3: ecg_sample = s12(rom_noise [(base_sample + n_samp)]);
+                    0: s_axis_tdata = {4'b0000, rom_normal[(base_sample + n_samp)]};
+                    1: s_axis_tdata = {4'b0000, rom_af    [(base_sample + n_samp)]};
+                    2: s_axis_tdata = {4'b0000, rom_other [(base_sample + n_samp)]};
+                    3: s_axis_tdata = {4'b0000, rom_noise [(base_sample + n_samp)]};
                 endcase
 
-                @(negedge clk);
-                ecg_valid = 1'b1;
-                @(negedge clk);
-                ecg_valid = 1'b0;
+                @(negedge aclk);
+                s_axis_tvalid = 1'b1;
+                
+                @(negedge aclk);
 
-                repeat (200) @(posedge clk);
+                while (!s_axis_tready) @(negedge aclk); 
+                s_axis_tvalid = 1'b0;
+
+                //repeat (50) @(posedge aclk);
 
                 n_samp = n_samp + 1;
             end
 
-            // Flush pipeline before next window
-            repeat (500) @(posedge clk);
+            //repeat (500) @(posedge aclk);
         end
 
         $display("\n==================================================");
@@ -135,9 +132,9 @@ module tb_ecg_accelerator;
         $finish;
     end
 
-    // Safety timeout - scale with TOTAL_WINS
+    // Safety timeout
     initial begin
-        #(600000000000);
+        #(200000000000);
         $display("[TIMEOUT] Only %0d result(s) collected before timeout.", result_count);
         $finish;
     end

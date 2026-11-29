@@ -1,0 +1,13 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+.ipynb_checkpoints/
+
+# Dataset and generated outputs
+python/data/
+python/outputs*/
+
+# Simulation dumps
+*.vvp
+d_*.txt
