@@ -1,5 +1,6 @@
-// Lowpass (approximation) h(n)  -  db2 scaling coefficients
-// h = [ 0.4830, 0.8365, 0.2241, -0.1294 ]  scaled × 256 → [124, 214, 57, -33]
+// Lowpass (approximation) - db2 decomposition filter, same as pywt Wavelet('db2').dec_lo
+// y[n] = sum_k H_k * x[n-1-k]; H0 multiplies the newest sample in the shift register.
+// dec_lo = [-0.1294, 0.2241, 0.8365, 0.4830] x 256 -> [-33, 57, 214, 124]
 
 module dwt_fir_lp (
     input  wire        clk,
@@ -9,15 +10,15 @@ module dwt_fir_lp (
     output reg  signed [19:0] y_out,    
     output reg         valid_out
 );
-    localparam signed [11:0] H0 =  12'sd124;
-    localparam signed [11:0] H1 =  12'sd214;
-    localparam signed [11:0] H2 =  12'sd57;
-    localparam signed [11:0] H3 = -12'sd33;
+    localparam signed [11:0] H0 = -12'sd33;
+    localparam signed [11:0] H1 =  12'sd57;
+    localparam signed [11:0] H2 =  12'sd214;
+    localparam signed [11:0] H3 =  12'sd124;
 
     // Shift register
     reg signed [11:0] sr0, sr1, sr2, sr3;
 
-    // Combinatorial multiply 
+    // Combinatorial multiply (uses the shift register before this cycle's shift)
     wire signed [23:0] p0 = sr0 * H0;
     wire signed [23:0] p1 = sr1 * H1;
     wire signed [23:0] p2 = sr2 * H2;
@@ -45,8 +46,8 @@ module dwt_fir_lp (
     end
 endmodule
 
-// Highpass (detail) g(n)  -  db2 QMF coefficients
-// g = [0.1294, 0.2241, -0.8365, 0.4830] × 256 → [33, 57, -214, 124]
+// Highpass (detail) - db2 decomposition filter, same as pywt Wavelet('db2').dec_hi
+// dec_hi = [-0.4830, 0.8365, -0.2241, -0.1294] x 256 -> [-124, 214, -57, -33]
 
 module dwt_fir_hp (
     input  wire        clk,
@@ -56,10 +57,10 @@ module dwt_fir_hp (
     output reg  signed [19:0] y_out,
     output reg         valid_out
 );
-    localparam signed [11:0] G0 =  12'sd33;
-    localparam signed [11:0] G1 = -12'sd57;
-    localparam signed [11:0] G2 = -12'sd214;
-    localparam signed [11:0] G3 =  12'sd124;
+    localparam signed [11:0] G0 = -12'sd124;
+    localparam signed [11:0] G1 =  12'sd214;
+    localparam signed [11:0] G2 = -12'sd57;
+    localparam signed [11:0] G3 = -12'sd33;
 
     reg signed [11:0] sr0, sr1, sr2, sr3;
 

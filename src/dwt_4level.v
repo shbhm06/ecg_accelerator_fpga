@@ -57,10 +57,11 @@ module sat_trunc20to12 (
     output wire signed [11:0] x_out
 );
 
+    // In range for 12-bit signed iff bits [19:11] are all equal (all 0s or all 1s).
+    // (Previously bits [19:12] were checked, so |x| in 2048..4095 wrapped instead of saturating.)
     wire        sign_bit  = x_in[19];
-    wire [7:0]  upper     = x_in[19:12];
-    wire        in_range  = (upper == 8'hFF && sign_bit) ||
-                            (upper == 8'h00 && !sign_bit);
+    wire [8:0]  upper     = x_in[19:11];
+    wire        in_range  = (upper == 9'h1FF) || (upper == 9'h000);
     assign x_out = in_range ? x_in[11:0]
                             : (sign_bit ? 12'sh800 : 12'sh7FF);
 endmodule

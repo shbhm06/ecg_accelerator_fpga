@@ -17,7 +17,12 @@
 // Output: 0=Normal  1=AF  2=Other  3=Noise
 // =============================================================================
 
-module ecg_accelerator_top (
+module ecg_accelerator_top #(
+    // Arithmetic right shift on the raw 12-bit ECG input before the DWT.
+    // 3 keeps the 4-level DWT in 12-bit range (+-2000 input -> |A4| < ~1000) and puts the CNN
+    // input on the same scale as the Python model (x/2000 vs x/8/256).
+    parameter INPUT_SHIFT = 3
+)(
     input  wire        clk,
     input  wire        rst_n,
 
@@ -29,13 +34,13 @@ module ecg_accelerator_top (
 );
 
     // =========================================================================
-    // 1. DWT - 4-level db2 (With Anti-Clipping Bypass)
+    // 1. DWT - 4-level db2 (input pre-scaled by INPUT_SHIFT)
     // =========================================================================
     wire signed [19:0] A4_out, D4_out;
     wire               A4_valid, D4_valid;
 
-    // Shift right by 2 (Divide by 4) to prevent sat_trunc20to12 from clipping
-    wire signed [11:0] ecg_safe = ecg_sample;
+    // Scale the input down so the DWT cascade does not saturate (see INPUT_SHIFT)
+    wire signed [11:0] ecg_safe = ecg_sample >>> INPUT_SHIFT;
 
     dwt_4level dwt_inst (
         .clk      (clk),      .rst_n    (rst_n),
