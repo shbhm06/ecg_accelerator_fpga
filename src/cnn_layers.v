@@ -1,5 +1,12 @@
 // =============================================================================
-// cnn_layers.v  -  Weight ROM + Conv+Pool blocks  (Vivado-synthesisable)
+// cnn_layers.v  -  Conv + ReLU + MaxPool block  (Vivado-synthesisable)
+//
+// Streaming interface with valid/ready handshakes on both sides:
+//   input  : one word per input channel, channels in order 0..IN_CH-1
+//            (word accepted when valid_in && in_ready)
+//   output : one word per output channel, channels in order 0..OUT_CH-1
+//            (word accepted when valid_out && out_ready; held until then)
+// A complete input vector is buffered while the previous one is being computed.
 // =============================================================================
 
 module conv_block #(
@@ -14,6 +21,7 @@ module conv_block #(
     input  wire                        rst_n,
 
     input  wire                        valid_in,
+    output wire                        in_ready,
     input  wire [$clog2(IN_CH)-1:0]    ch_sel_in,
     input  wire signed [DATA_W-1:0]    x_in,
 
@@ -21,11 +29,21 @@ module conv_block #(
     input  wire signed [11:0]          rom_data,
 
     output reg                         valid_out,
+    input  wire                        out_ready,
     output reg  [$clog2(OUT_CH)-1:0]   ch_sel_out,
     output reg  signed [DATA_W-1:0]    y_out
 );
+    // ---------------------------------------------------------------------
+    // Input side: collect one word per channel into x_buf.
+    // vec_pending = x_buf holds a complete vector that has not been shifted
+    // into the convolution window yet; no new words are accepted until it is.
+    // ---------------------------------------------------------------------
     reg signed [DATA_W-1:0] x_buf [0:IN_CH-1];
-    reg all_ch_received;
+    reg                     vec_pending;
+    wire                    consume;          // shift x_buf into the window (set by the FSM)
+
+    assign in_ready = !vec_pending;
+    wire   in_fire  = valid_in && in_ready;
 
     reg signed [31:0]          accum    [0:OUT_CH-1]; 
     reg [1:0]                  pool_cnt [0:OUT_CH-1];
@@ -37,19 +55,21 @@ module conv_block #(
     integer bi;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            all_ch_received <= 1'b0;
+            vec_pending <= 1'b0;
             for (bi = 0; bi < IN_CH; bi = bi + 1)
                 x_buf[bi] <= {DATA_W{1'b0}};
         end else begin
-            all_ch_received <= 1'b0;
-            if (valid_in) begin
+            if (in_fire) begin
                 x_buf[ch_sel_in] <= x_in;
                 if (ch_sel_in == IN_CH - 1)
-                    all_ch_received <= 1'b1;
+                    vec_pending <= 1'b1;
             end
+            if (consume)                      // never in the same cycle as in_fire
+                vec_pending <= 1'b0;
         end
     end
 
+    // 5-tap window per input channel: sr_flat[ic*5+0] = newest, [ic*5+4] = oldest
     genvar ic;
     generate
         for (ic = 0; ic < IN_CH; ic = ic + 1) begin : sr_update
@@ -60,7 +80,7 @@ module conv_block #(
                     sr_flat[ic*5+2] <= {DATA_W{1'b0}};
                     sr_flat[ic*5+3] <= {DATA_W{1'b0}};
                     sr_flat[ic*5+4] <= {DATA_W{1'b0}};
-                end else if (all_ch_received) begin
+                end else if (consume) begin
                     sr_flat[ic*5+4] <= sr_flat[ic*5+3];
                     sr_flat[ic*5+3] <= sr_flat[ic*5+2];
                     sr_flat[ic*5+2] <= sr_flat[ic*5+1];
@@ -107,6 +127,21 @@ module conv_block #(
     reg [$clog2(OUT_CH)-1:0] out_ptr_prev;
     reg                       do_clear_rdy;
 
+    // Any pooled result still waiting to be sent downstream?
+    reg any_pool_rdy;
+    integer pi;
+    always @* begin
+        any_pool_rdy = 1'b0;
+        for (pi = 0; pi < OUT_CH; pi = pi + 1)
+            any_pool_rdy = any_pool_rdy | pool_rdy[pi];
+    end
+
+    // Take the buffered vector when idle. The first 4 vectors only fill the window.
+    // A compute pass may only start once all previous outputs have left pool_max,
+    // otherwise the next pooling group could overwrite a result not yet sent.
+    assign consume = (state == ST_IDLE) && vec_pending &&
+                     ((startup_cnt < 3'd4) || !any_pool_rdy);
+
     integer ri;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -118,6 +153,8 @@ module conv_block #(
             bias_valid  <= 0;
             mac_valid_r <= 0;
             bias_valid_r<= 0;
+            mac_valid_r2 <= 0;
+            bias_valid_r2<= 0;
             sr_pipe     <= 0;
             sr_pipe_r   <= 0;
             pool_oc     <= 0;
@@ -132,7 +169,7 @@ module conv_block #(
         end else begin
             case (state)
                 ST_IDLE: begin
-                    if (all_ch_received) begin
+                    if (consume) begin
                         if (startup_cnt < 3'd4) begin
                             startup_cnt <= startup_cnt + 1;
                         end else begin
@@ -233,7 +270,15 @@ module conv_block #(
         end
     end
 
-    always @(posedge clk) out_ptr_prev <= out_ptr;
+    // ---------------------------------------------------------------------
+    // Output side: one-word output register, held until out_ready.
+    // Loads the next pooled channel (in order) when the register is empty or
+    // being emptied this cycle; the pool_rdy flag is cleared one cycle later
+    // by the FSM block (single driver), via do_clear_rdy / out_ptr_prev.
+    // ---------------------------------------------------------------------
+    wire out_slot_free = !valid_out || out_ready;
+    wire load_out      = out_slot_free && pool_rdy[out_ptr] &&
+                         !(do_clear_rdy && (out_ptr_prev == out_ptr));
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -241,16 +286,19 @@ module conv_block #(
             ch_sel_out   <= {$clog2(OUT_CH){1'b0}};
             y_out        <= {DATA_W{1'b0}};
             out_ptr      <= {$clog2(OUT_CH){1'b0}};
+            out_ptr_prev <= {$clog2(OUT_CH){1'b0}};
             do_clear_rdy <= 1'b0;
         end else begin
-            valid_out    <= 1'b0;
             do_clear_rdy <= 1'b0;
-            if (pool_rdy[out_ptr]) begin
-                y_out <= $signed(pool_max[out_ptr]) >>> OUT_SHIFT;
-                ch_sel_out <= out_ptr;
-                valid_out  <= 1'b1;
+            if (valid_out && out_ready)
+                valid_out <= 1'b0;
+            if (load_out) begin
+                y_out        <= $signed(pool_max[out_ptr]) >>> OUT_SHIFT;
+                ch_sel_out   <= out_ptr;
+                valid_out    <= 1'b1;
                 do_clear_rdy <= 1'b1;
-                out_ptr <= (out_ptr == OUT_CH - 1) ? {$clog2(OUT_CH){1'b0}} : out_ptr + 1;
+                out_ptr_prev <= out_ptr;
+                out_ptr      <= (out_ptr == OUT_CH - 1) ? {$clog2(OUT_CH){1'b0}} : out_ptr + 1;
             end
         end
     end

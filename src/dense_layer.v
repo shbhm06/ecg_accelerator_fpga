@@ -1,5 +1,8 @@
 // =============================================================================
-// dense_layer.v  -  Fully-connected 264→4 layer  (Vivado-synthesisable)
+// dense_layer.v  -  Fully-connected 264->4 layer + argmax  (Vivado-synthesisable)
+//
+// Handshakes: input words accepted when valid_in && in_ready (only while
+// collecting); the logits are held with valid_out until out_ready.
 // =============================================================================
 
 module dense_layer #(
@@ -12,6 +15,7 @@ module dense_layer #(
     input  wire                        rst_n,
 
     input  wire                        valid_in,
+    output wire                        in_ready,
     input  wire signed [DATA_W-1:0]    x_in,
 
     output reg  [13:0]                 rom_addr,
@@ -21,7 +25,8 @@ module dense_layer #(
     output reg  signed [31:0]          logit1,
     output reg  signed [31:0]          logit2,
     output reg  signed [31:0]          logit3,
-    output reg                         valid_out
+    output reg                         valid_out,
+    input  wire                        out_ready
 );
 
     (* ram_style = "distributed" *)
@@ -33,6 +38,8 @@ module dense_layer #(
 
     reg [1:0]                  state;
     reg [$clog2(IN_SIZE)-1:0]  in_cnt;
+
+    assign in_ready = (state == ST_COLLECT);
     reg [1:0]                  oc;
     
     // Transpose Counters
@@ -73,6 +80,8 @@ module dense_layer #(
             bias_valid  <= 0;
             mac_valid_r <= 0;
             bias_valid_r<= 0;
+            mac_valid_r2 <= 0;
+            bias_valid_r2<= 0;
             x_pipe      <= 0;
             x_pipe_r    <= 0;
             rom_addr    <= 0;
@@ -81,8 +90,6 @@ module dense_layer #(
             logit_arr[0] <= 0; logit_arr[1] <= 0; logit_arr[2] <= 0; logit_arr[3] <= 0;
             logit0 <= 0; logit1 <= 0; logit2 <= 0; logit3 <= 0;
         end else begin
-            valid_out <= 0;
-
             case (state)
                 ST_COLLECT: begin
                     if (valid_in) begin
@@ -156,18 +163,23 @@ module dense_layer #(
                 end
 
                 ST_OUTPUT: begin
-                
-                    $display("Time %0t | Logits: %d, %d, %d, %d", $time, logit_arr[0], logit_arr[1], logit_arr[2], logit_arr[3]);
-                    
                     mac_valid_r  <= 0; // Clear pipeline
                     bias_valid_r <= 0;
 
-                    logit0    <= logit_arr[0];
-                    logit1    <= logit_arr[1];
-                    logit2    <= logit_arr[2];
-                    logit3    <= logit_arr[3];
-                    valid_out <= 1'b1;
-                    state     <= ST_COLLECT;
+                    if (!valid_out) begin
+                        // Present the logits and hold them until accepted
+                        logit0    <= logit_arr[0];
+                        logit1    <= logit_arr[1];
+                        logit2    <= logit_arr[2];
+                        logit3    <= logit_arr[3];
+                        valid_out <= 1'b1;
+                        // synthesis translate_off
+                        $display("Time %0t | Logits: %d, %d, %d, %d", $time, logit_arr[0], logit_arr[1], logit_arr[2], logit_arr[3]);
+                        // synthesis translate_on
+                    end else if (out_ready) begin
+                        valid_out <= 1'b0;
+                        state     <= ST_COLLECT;
+                    end
                 end
             endcase
         end
@@ -175,24 +187,28 @@ module dense_layer #(
 endmodule
 
 // =============================================================================
-// argmax4.v  -  4-input argmax (unchanged)
+// argmax4  -  4-input argmax (first maximum wins), with valid/ready handshake
 // =============================================================================
 module argmax4 (
     input  wire        clk,
     input  wire        rst_n,
     input  wire        valid_in,
+    output wire        in_ready,
     input  wire signed [31:0] logit0,
     input  wire signed [31:0] logit1,
     input  wire signed [31:0] logit2,
     input  wire signed [31:0] logit3,
-    output reg  [1:0]  class_out,   
-    output reg         valid_out
+    output reg  [1:0]  class_out,
+    output reg         valid_out,
+    input  wire        out_ready
 );
+    assign in_ready = !valid_out || out_ready;
+
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             class_out <= 2'd0;
             valid_out <= 1'b0;
-        end else if (valid_in) begin
+        end else if (valid_in && in_ready) begin
             if      (logit0 >= logit1 && logit0 >= logit2 && logit0 >= logit3)
                 class_out <= 2'd0;
             else if (logit1 >= logit2 && logit1 >= logit3)
@@ -202,7 +218,7 @@ module argmax4 (
             else
                 class_out <= 2'd3;
             valid_out <= 1'b1;
-        end else begin
+        end else if (out_ready) begin
             valid_out <= 1'b0;
         end
     end

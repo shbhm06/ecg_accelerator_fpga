@@ -27,10 +27,10 @@ PS (ARM) --AXI4-Stream--> [ecg_axi_wrapper] --> [ecg_accelerator_top] --> class 
 
 | Stage | Module | Function |
 |---|---|---|
-| 1 | `ecg_axi_wrapper` | AXI4-Stream I/O, one sample every 51 cycles, TLAST framing |
+| 1 | `ecg_axi_wrapper` | AXI4-Stream I/O with valid/ready back-pressure (≈27 cycles/sample), TLAST per result |
 | 2 | `ecg_accelerator_top` | Input pre-scale (`INPUT_SHIFT = 3`), A4/D4 interleaver, wiring |
 | 3 | `dwt_4level` / `dwt_fir` | 4-level db2 DWT (taps = `pywt` `dec_lo`/`dec_hi` × 256), 12-bit saturation between stages |
-| 4 | `conv_block` ×4 | Kernel 5, one MAC per cycle, per-product `>>>8`, ReLU, max-pool 3, `OUT_SHIFT` |
+| 4 | `conv_block` ×4 | Kernel 5, one MAC per cycle, per-product `>>>8`, ReLU, max-pool 3, `OUT_SHIFT`; valid/ready in and out |
 | 5 | `dense_layer` + `argmax4` | 264 → 4 fully connected layer, then the final 2-bit class |
 
 Arithmetic: Q4.8 12-bit weights in BRAM (`weights_hw.coe`, 8202 words), 24-bit activations, 32-bit accumulators.
@@ -88,7 +88,8 @@ Outputs go to `python/outputs_hw/`: `weights_hw.coe`, stimulus `.hex` files, `re
 These figures are from the first build. The DWT fixes change only constants and a shift, so they should barely move, but they will be updated after re-implementation.
 
 ## Roadmap
-- Throughput: parallel MACs (only 25/220 DSPs used), proper ready/busy back-pressure instead of the fixed 50-cycle throttle.
+- ~~Valid/ready back-pressure instead of the fixed 50-cycle throttle~~ — done: 51 → 27 cycles/sample (1.89×), see [docs/handshake.md](docs/handshake.md).
+- Throughput: parallel MACs (only 25/220 DSPs used).
 - Per-layer weight ROMs instead of five copies of the full ROM.
 - Refreshed implementation numbers, bitstream and PYNQ notebook for the fixed design.
 

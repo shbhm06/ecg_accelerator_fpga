@@ -49,7 +49,7 @@ Training curve: validation CinC F1 0.692 (float) → 0.684 (post-training quanti
 - **Verified:** Icarus simulation of the fixed RTL with the new weights and stimulus files gives 24/24 correct and bit-exact at every stage. Vivado behavioural simulation (`tb_ecg_wrapper`, through the AXI wrapper) also gives 24/24.
 
 ## Known open items
-- **Throughput:** the AXI wrapper uses a fixed 50-cycle wait per sample, and the conv blocks have no back-pressure. Conv2 (≈1320 cycles per output step, one MAC per cycle) sets the minimum safe sample spacing. Only 25 of 220 DSPs are used.
+- **Throughput:** ~~fixed 50-cycle wait, no back-pressure~~ fixed by the valid/ready handshake ([handshake.md](handshake.md)). Conv2 (≈1300 cycles per output step, one MAC per cycle) now limits throughput to 27 cycles/sample. Only 25 of 220 DSPs are used.
 - **BRAM:** each of the five layers instantiates the full 8202-word weight ROM.
-- **AXI:** `m_axis` ignores `tready`; `TLAST` is asserted on every result.
+- ~~**AXI:** `m_axis` ignores `tready`~~ fixed by the handshake.
 - **Implementation numbers** in the README are from the first build; rerun them after rebuilding with the fixed RTL.

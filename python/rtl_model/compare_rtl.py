@@ -19,7 +19,7 @@ CLASSES = ['normal', 'af', 'other', 'noise']
 CONV_CH = [10, 24, 24, 24]
 
 def parse_dump(path):
-    rows = [l.split() for l in open(path)]
+    rows = [l.split() for l in open(path) if not l.startswith(('RESULT_CYCLES', 'FEED_CYCLES', 'CYCLES'))]
     d = {'A4': np.array([int(r[1]) for r in rows if r[0] == 'A']),
          'D4': np.array([int(r[2]) for r in rows if r[0] == 'A'])}
     for i, ch in enumerate(CONV_CH, 1):
